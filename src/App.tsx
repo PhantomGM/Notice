@@ -60,20 +60,26 @@ export default function App() {
 
   const advanceDay = async (currentContext: GameContext) => {
     setIsProcessing(true);
-    const postData = await generateDailyPost(currentContext);
-    
-    const newPost: NoticeboardPost = {
-      ...postData,
-      id: Math.random().toString(36).substring(7),
-      rotation: Math.floor(Math.random() * 10) - 5,
-      color: COLORS[Math.floor(Math.random() * COLORS.length)],
-      x: Math.floor(Math.random() * 60) + 10, // 10% to 70%
-      y: Math.floor(Math.random() * 60) + 10, // 10% to 70%
-    };
+    try {
+      const postData = await generateDailyPost(currentContext);
+      
+      const newPost: NoticeboardPost = {
+        ...postData,
+        day: currentContext.day,
+        id: Math.random().toString(36).substring(7),
+        rotation: Math.floor(Math.random() * 10) - 5,
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+        x: Math.floor(Math.random() * 60) + 10, // 10% to 70%
+        y: Math.floor(Math.random() * 60) + 10, // 10% to 70%
+      };
 
-    setPosts(prev => [...prev, newPost]);
-    addLog('post', `[NEW POST: ${newPost.category}] ${newPost.content} - ${newPost.author}`);
-    setIsProcessing(false);
+      setPosts(prev => [...prev, newPost]);
+      addLog('post', `[NEW POST: ${newPost.category}] ${newPost.content} - ${newPost.author}`);
+    } catch (e) {
+      addLog('system', 'Something went wrong fetching the daily post.');
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const handleAction = async (e: React.FormEvent) => {
@@ -85,55 +91,62 @@ export default function App() {
     addLog('player', userAction);
     setIsProcessing(true);
 
-    const result = await resolvePlayerAction(userAction, context);
-    
-    addLog('gm', result.narrative);
+    try {
+      const result = await resolvePlayerAction(userAction, context);
+      
+      addLog('gm', result.narrative);
 
-    // Update Context
-    const newDanger = Math.max(0, Math.min(100, context.dangerMeter + result.dangerDelta));
-    const newNpcs = { ...context.npcs };
-    
-    result.npcUpdates.forEach((update: any) => {
-      if (!newNpcs[update.name]) {
-        newNpcs[update.name] = { name: update.name, affinity: 0, notes: '' };
+      // Update Context
+      const newDanger = Math.max(0, Math.min(100, context.dangerMeter + result.dangerDelta));
+      const newNpcs = { ...context.npcs };
+      
+      result.npcUpdates.forEach((update: { name: string, affinityDelta: number, notes: string }) => {
+        if (!newNpcs[update.name]) {
+          newNpcs[update.name] = { name: update.name, affinity: 0, notes: '' };
+        }
+        newNpcs[update.name].affinity = Math.max(-100, Math.min(100, newNpcs[update.name].affinity + update.affinityDelta));
+        newNpcs[update.name].notes = update.notes;
+      });
+
+      const MAX_HISTORY = 10;
+      const newHistory = [
+        ...context.history.slice(-MAX_HISTORY),
+        { role: 'user' as const, text: userAction },
+        { role: 'model' as const, text: result.narrative }
+      ];
+
+      const updatedContext = {
+        ...context,
+        dangerMeter: newDanger,
+        npcs: newNpcs,
+        history: newHistory
+      };
+
+      setContext(updatedContext);
+
+      const newActionsRemaining = actionsRemaining - 1;
+      setActionsRemaining(newActionsRemaining);
+
+      if (newActionsRemaining <= 0) {
+        const nextDay = updatedContext.day + 1;
+        if (nextDay > 13) {
+          // Trigger Finale
+          const finaleResult = await generateFinale(updatedContext);
+          setFinale(finaleResult);
+          setGameState('game_over');
+        } else {
+          const nextContext = { ...updatedContext, day: nextDay };
+          setContext(nextContext);
+          setActionsRemaining(ACTIONS_PER_DAY);
+          addLog('system', `--- Dawn of Day ${nextDay} ---`);
+          // Note: advanceDay sets isProcessing natively, so we can await it
+          await advanceDay(nextContext);
+        }
       }
-      newNpcs[update.name].affinity = Math.max(-100, Math.min(100, newNpcs[update.name].affinity + update.affinityDelta));
-      newNpcs[update.name].notes = update.notes;
-    });
-
-    const newHistory = [
-      ...context.history,
-      { role: 'user' as const, text: userAction },
-      { role: 'model' as const, text: result.narrative }
-    ];
-
-    const updatedContext = {
-      ...context,
-      dangerMeter: newDanger,
-      npcs: newNpcs,
-      history: newHistory
-    };
-
-    setContext(updatedContext);
-
-    const newActionsRemaining = actionsRemaining - 1;
-    setActionsRemaining(newActionsRemaining);
-
-    if (newActionsRemaining <= 0) {
-      const nextDay = updatedContext.day + 1;
-      if (nextDay > 13) {
-        // Trigger Finale
-        const finaleResult = await generateFinale(updatedContext);
-        setFinale(finaleResult);
-        setGameState('game_over');
-      } else {
-        const nextContext = { ...updatedContext, day: nextDay };
-        setContext(nextContext);
-        setActionsRemaining(ACTIONS_PER_DAY);
-        addLog('system', `--- Dawn of Day ${nextDay} ---`);
-        await advanceDay(nextContext);
-      }
-    } else {
+    } catch (err) {
+      console.error('Action failed:', err);
+      addLog('system', 'Something went wrong processing your action. Please try again.');
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -257,7 +270,7 @@ export default function App() {
               <span className="text-xs font-bold text-stone-400 uppercase tracking-wider">Known Villagers</span>
             </div>
             <div className="space-y-2">
-              {Object.values(context.npcs).map(npc => (
+              {Object.values(context.npcs).map((npc: NPC) => (
                 <div key={npc.name} className="flex justify-between items-center text-xs">
                   <span className="font-semibold">{npc.name}</span>
                   <div className="flex items-center gap-2">
